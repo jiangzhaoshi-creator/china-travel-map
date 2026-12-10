@@ -1,4 +1,4 @@
-﻿/* ===========================================================
+/* ===========================================================
    食与远方 · 中国漫游地图
    纯前端：无依赖、无构建、离线可用
    -----------------------------------------------------------
@@ -10,8 +10,15 @@ const NS = 'http://www.w3.org/2000/svg';
 
 const CFG = {
   geoUrl: 'data/china.json',
-  citiesUrl: 'data/cities.js?v=5',
+  citiesUrl: 'data/cities.js?v=6',
   storeKey: 'china-travel-map.v1',
+  ghKey: 'china-travel-map.gh',
+  gh: {
+    owner: 'jiangzhaoshi-creator',
+    repo: 'china-travel-map',
+    branch: 'main',
+    path: 'data/places.js'
+  },
   W: 1000,            // 主图 viewBox 宽度基准
   pad: 26,            // 主图留白
   insetW: 150,        // 南海诸岛插图宽度
@@ -1138,12 +1145,23 @@ function download(name, text, mime = 'text/plain') {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
+/* 生成 data/places.js 的内容（导出和云端发布共用一份） */
+function placesFileText(list, note = '发布') {
+  const data = list.map(({ id, name, region, lon, lat, type, desc, tags, photo, created }) =>
+    ({ id, name, region, lon, lat, type, desc, tags, photo, created }));
+  return `/* 由「食与远方」${note} · ${new Date().toLocaleString('zh-CN')}\n   这个文件就是所有人打开网站看到的内容。 */\nwindow.TRAVEL_PLACES = ${JSON.stringify(data, null, 2)};\n`;
+}
+
+function parsePlacesFile(text) {
+  const m = String(text).match(/window\.TRAVEL_PLACES\s*=\s*(\[[\s\S]*\])\s*;/);
+  const arr = JSON.parse(m ? m[1] : text);
+  if (!Array.isArray(arr)) throw new Error('format');
+  return arr;
+}
+
 $('#exportBtn').addEventListener('click', () => {
   if (!state.places.length) { toast('还没有地点可以导出'); return; }
-  const data = state.places.map(({ id, name, region, lon, lat, type, desc, tags, photo, created }) =>
-    ({ id, name, region, lon, lat, type, desc, tags, photo, created }));
-  const text = `/* 由「食与远方」导出 · ${new Date().toLocaleString('zh-CN')}\n   把它覆盖到 data/places.js，重新部署，别人就能看到这些图钉。 */\nwindow.TRAVEL_PLACES = ${JSON.stringify(data, null, 2)};\n`;
-  download('places.js', text, 'text/javascript');
+  download('places.js', placesFileText(state.places, '导出'), 'text/javascript');
   toast('已导出 places.js，覆盖 data/places.js 后重新部署');
 });
 
@@ -1154,9 +1172,7 @@ $('#importFile').addEventListener('change', async (e) => {
   if (!file) return;
   try {
     const text = await file.text();
-    const m = text.match(/=\s*(\[[\s\S]*\])\s*;?\s*$/);
-    const arr = JSON.parse(m ? m[1] : text);
-    if (!Array.isArray(arr)) throw new Error('format');
+    const arr = parsePlacesFile(text);
     if (!confirm(`导入 ${arr.length} 个地点，会覆盖当前列表，继续？`)) return;
     state.places = arr.map(normalize).filter((p) => Number.isFinite(p.lon) && Number.isFinite(p.lat));
     persist(); renderPins(); renderList(); toast('导入成功');
@@ -1174,6 +1190,182 @@ $('#resetBtn').addEventListener('click', () => {
   state.selectedId = null;
   renderPins(); renderList(); toast('已恢复为已发布的内容');
 });
+
+/* ===========================================================
+   11.5 发布到 GitHub（跨设备同步）
+   —— token 只存在这台设备的 localStorage，不会进仓库、不会进网页源码
+   =========================================================== */
+
+const GH = CFG.gh;
+const GH_SHA_KEY = CFG.ghKey + '.sha';
+let ghBusy = false;
+
+function ghToken() {
+  try { return localStorage.getItem(CFG.ghKey) || ''; } catch { return ''; }
+}
+function setGhToken(t) {
+  try { if (t) localStorage.setItem(CFG.ghKey, t); else localStorage.removeItem(CFG.ghKey); } catch { /* 隐私模式 */ }
+}
+
+function utf8ToB64(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+function b64ToUtf8(b64) {
+  const bin = atob(String(b64).replace(/[\r\n]/g, ''));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+async function ghApi(path, opts = {}) {
+  const token = ghToken();
+  if (!token) { const e = new Error('没有 token'); e.status = 401; throw e; }
+  const res = await fetch('https://api.github.com' + path, {
+    method: opts.method || 'GET',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      ...(opts.body ? { 'Content-Type': 'application/json' } : {})
+    },
+    body: opts.body
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = { message: text }; }
+  if (!res.ok) {
+    const err = new Error(`${res.status} ${(data && data.message) || ''}`.trim());
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+function pubLog(msg) {
+  const el = $('#pubLog');
+  if (el) el.textContent = msg;
+}
+
+function refreshPublishUI() {
+  const t = ghToken();
+  $('#pubTarget').textContent = `${GH.owner}/${GH.repo} · ${GH.branch} · ${GH.path}`;
+  $('#pubStatus').textContent = t
+    ? `已连接（token ${t.slice(0, 4)}…${t.slice(-4)}）· 本地 ${state.places.length} 个地点`
+    : `未连接 · 本地 ${state.places.length} 个地点`;
+  $('#pubToken').value = '';
+  $('#pubToken').placeholder = t ? '已保存，留空就继续用' : 'github_pat_… 或 ghp_…';
+  $('#pubForget').disabled = !t;
+}
+
+async function ghGetFile() {
+  return ghApi(`/repos/${GH.owner}/${GH.repo}/contents/${GH.path}?ref=${GH.branch}&t=${Date.now()}`);
+}
+
+async function ghPublish() {
+  if (ghBusy) return;
+  const typed = $('#pubToken').value.trim();
+  if (typed) setGhToken(typed);
+  if (!ghToken()) { toast('先填一个 GitHub token'); $('#pubToken').focus(); return; }
+
+  ghBusy = true;
+  $('#pubPush').disabled = true;
+  try {
+    pubLog('读取仓库…');
+    let remote = null;
+    try { remote = await ghGetFile(); } catch (e) { if (e.status !== 404) throw e; }
+
+    const last = (localStorage.getItem(GH_SHA_KEY) || '');
+    if (remote && last && remote.sha !== last) {
+      if (!confirm('云端有另一台设备发布过的版本，继续发布会覆盖它。确定吗？')) { pubLog('已取消'); return; }
+    }
+
+    pubLog('提交中…');
+    const body = {
+      message: `content: 更新 ${state.places.length} 个地点（网页发布）`,
+      content: utf8ToB64(placesFileText(state.places, '发布')),
+      branch: GH.branch
+    };
+    if (remote) body.sha = remote.sha;
+
+    const res = await ghApi(`/repos/${GH.owner}/${GH.repo}/contents/${GH.path}`, {
+      method: 'PUT',
+      body: JSON.stringify(body)
+    });
+    localStorage.setItem(GH_SHA_KEY, res.content.sha);
+    pubLog(`已提交 ${res.commit.sha.slice(0, 7)}，Cloudflare 约 40 秒后自动部署`);
+    toast('已发布，约 40 秒后全网生效');
+    refreshPublishUI();
+  } catch (e) {
+    const map = {
+      401: 'token 无效或没有这个仓库的权限',
+      403: 'token 权限不足（需要 Contents: Read and write）',
+      404: '找不到仓库或没有访问权限',
+      409: '仓库版本冲突，先点「从云端拉取」再发布'
+    };
+    pubLog('发布失败：' + (map[e.status] || e.message));
+    toast('发布失败，看弹窗里的提示');
+  } finally {
+    ghBusy = false;
+    $('#pubPush').disabled = false;
+  }
+}
+
+async function ghPull() {
+  if (ghBusy) return;
+  const typed = $('#pubToken').value.trim();
+  if (typed) setGhToken(typed);
+  if (!ghToken()) { toast('先填一个 GitHub token'); return; }
+  ghBusy = true;
+  try {
+    pubLog('读取云端…');
+    const file = await ghGetFile();
+    const arr = parsePlacesFile(b64ToUtf8(file.content));
+    if (!confirm(`云端有 ${arr.length} 个地点，会覆盖本地当前内容，继续？`)) { pubLog('已取消'); return; }
+    state.places = arr.map(normalize).filter((p) => Number.isFinite(p.lon) && Number.isFinite(p.lat));
+    persist();
+    renderPins(); renderList();
+    localStorage.setItem(GH_SHA_KEY, file.sha);
+    pubLog(`已拉取 ${arr.length} 个地点`);
+    toast('已从云端拉取');
+    refreshPublishUI();
+  } catch (e) {
+    pubLog('拉取失败：' + (e.status === 401 ? 'token 无效' : e.message));
+  } finally {
+    ghBusy = false;
+  }
+}
+
+$('#publishBtn').addEventListener('click', () => {
+  refreshPublishUI();
+  pubLog('');
+  $('#publish').showModal();
+});
+$('#pubPush').addEventListener('click', ghPublish);
+$('#pubPull').addEventListener('click', ghPull);
+$('#pubForget').addEventListener('click', () => {
+  setGhToken('');
+  try { localStorage.removeItem(GH_SHA_KEY); } catch { /* ignore */ }
+  refreshPublishUI();
+  pubLog('已清除本机的 token');
+  toast('已清除 token');
+});
+
+/* 打开页面时（仅当本机存过 token）悄悄看一眼云端有没有更新的版本 */
+async function checkRemoteFreshness() {
+  if (!ghToken()) return;
+  try {
+    const file = await ghGetFile();
+    const last = localStorage.getItem(GH_SHA_KEY);
+    if (!last) { localStorage.setItem(GH_SHA_KEY, file.sha); return; }
+    if (file.sha !== last) toast('云端有更新的版本，可在「发布」里点「从云端拉取」');
+  } catch { /* 网络或权限问题就静默跳过 */ }
+}
 
 /* ===========================================================
    12. 移动端抽屉
@@ -1255,6 +1447,9 @@ async function boot() {
   const smallScreen = window.matchMedia('(max-width: 900px)').matches;
   const saveData = navigator.connection && navigator.connection.saveData;
   if (!smallScreen && !saveData) setTimeout(ensureCities, 2600);
+
+  // 本机存过 token 的话，看看云端有没有别人（或别的设备）发的新版本
+  setTimeout(checkRemoteFreshness, 3000);
 }
 
 boot();
