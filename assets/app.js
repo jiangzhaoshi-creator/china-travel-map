@@ -1,4 +1,4 @@
-/* ===========================================================
+﻿/* ===========================================================
    食与远方 · 中国漫游地图
    纯前端：无依赖、无构建、离线可用
    -----------------------------------------------------------
@@ -10,7 +10,7 @@ const NS = 'http://www.w3.org/2000/svg';
 
 const CFG = {
   geoUrl: 'data/china.json',
-  citiesUrl: 'data/cities.js',
+  citiesUrl: 'data/cities.js?v=4',
   storeKey: 'china-travel-map.v1',
   W: 1000,            // 主图 viewBox 宽度基准
   pad: 26,            // 主图留白
@@ -380,19 +380,33 @@ function buildCityLayer() {
    =========================================================== */
 
 function measure() {
-  const r = svg.getBoundingClientRect();
-  if (!r.width || !r.height) return;
+  const stage = document.querySelector('.stage');
+  if (!stage) return;
+  const box = stage.getBoundingClientRect();
+  if (!box.width || !box.height) return;
+
+  const mobile = window.matchMedia('(max-width: 900px)').matches;
+  const w = Math.max(240, Math.round(box.width - (mobile ? 0 : CFG.panelW)));
+  const h = Math.round(box.height);
+
+  // 尺寸由 JS 直接写死，不依赖 CSS 推算：手机上就是整屏，桌面上让出右侧面板
+  if (svg._w !== w || svg._h !== h) {
+    svg._w = w; svg._h = h;
+    svg.style.width = w + 'px';
+    svg.style.height = h + 'px';
+    svg.style.left = '0px';
+    svg.style.top = '0px';
+  }
+  // viewBox 就是视口本身（1 单位 = 1 CSS 像素），放大时地图能铺满整屏，而不是在个小框里裁来裁去
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
 
   const prev = state.vp.w ? { ...state.vp, base: state.base, ox: state.ox, oy: state.oy } : null;
 
-  state.vp = { w: r.width, h: r.height };
-  state.rect = { left: r.left, top: r.top };
-  // viewBox 就是视口本身（1 单位 = 1 CSS 像素），放大时地图能铺满整屏，而不是在个小框里裁来裁去
-  svg.setAttribute('viewBox', `0 0 ${r.width} ${r.height}`);
-
-  state.base = Math.min(r.width / state.fit.W, r.height / state.fit.H);
-  state.ox = (r.width - state.fit.W * state.base) / 2;
-  state.oy = (r.height - state.fit.H * state.base) / 2;
+  state.vp = { w, h };
+  state.rect = { left: box.left, top: box.top };
+  state.base = Math.min(w / state.fit.W, h / state.fit.H);
+  state.ox = (w - state.fit.W * state.base) / 2;
+  state.oy = (h - state.fit.H * state.base) / 2;
 
   if (prev) {
     // 尺寸变化（转屏、地址栏收起）时，让视口中心对着的地图点保持不动
@@ -400,8 +414,8 @@ function measure() {
     const mx = (prev.w / 2 - prev.ox - state.view.tx) / s0;
     const my = (prev.h / 2 - prev.oy - state.view.ty) / s0;
     const s1 = state.base * state.view.k;
-    state.view.tx = r.width / 2 - state.ox - mx * s1;
-    state.view.ty = r.height / 2 - state.oy - my * s1;
+    state.view.tx = w / 2 - state.ox - mx * s1;
+    state.view.ty = h / 2 - state.oy - my * s1;
   }
 
   clampPan();
@@ -1222,7 +1236,7 @@ async function boot() {
   renderList();
 
   measure();
-  new ResizeObserver(measure).observe(svg);
+  new ResizeObserver(measure).observe(document.querySelector('.stage'));
   applyView();
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(measure);
   setTimeout(() => $('#hint').classList.add('is-hidden'), 9000);
@@ -1234,4 +1248,5 @@ async function boot() {
 }
 
 boot();
+
 
