@@ -1,0 +1,8 @@
+# Cloudflare Workers 静态资源部署配置
+# 如果你是在 Cloudflare 的 Workers 创建页（不是 Pages）部署，这个文件让它把整个仓库当静态站点托管。
+# 在 Pages 里部署的话，这个文件会被忽略，只是当作一个普通静态文件。
+name = "china-travel-map"
+compatibility_date = "2026-01-01"
+
+[assets]
+directory = "."
