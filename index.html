@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>食与远方 · 我的中国漫游地图</title>
+<meta name="description" content="把旅行中吃到的、看到的地方，一颗一颗钉在中国地图上。可缩放拖动、随手打图钉、配照片和文字。" />
+<meta name="theme-color" content="#f4efe6" />
+<meta property="og:title" content="食与远方 · 我的中国漫游地图" />
+<meta property="og:description" content="把旅行中吃到的、看到的地方，一颗一颗钉在中国地图上。" />
+<meta property="og:type" content="website" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2c-5.5 0-10 4.4-10 9.9C6 20 16 30 16 30s10-10 10-18.1C26 6.4 21.5 2 16 2z' fill='%23c9502c'/%3E%3Ccircle cx='16' cy='12' r='3.8' fill='%23fff8ec'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="assets/style.css" />
+</head>
+<body>
+
+<div class="stage">
+  <svg id="map" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="中国地图，点击图钉查看旅行记录">
+    <defs>
+      <linearGradient id="pinBoth" x1="0" y1="1" x2="0" y2="0">
+        <stop offset="0%" stop-color="#c9502c" />
+        <stop offset="100%" stop-color="#2b7264" />
+      </linearGradient>
+    </defs>
+    <g id="world">
+      <g id="landLayer"></g>
+      <g id="pinLayer"></g>
+    </g>
+    <g id="insetLayer"></g>
+  </svg>
+
+  <header class="brand">
+    <p class="eyebrow">MY CHINA FOOD &amp; SCENERY MAP</p>
+    <h1>食与远方</h1>
+    <p class="tagline">把路上吃到的、看到的，一颗一颗钉在地图上。</p>
+    <p class="stats" id="stats"></p>
+  </header>
+
+  <div class="controls" role="group" aria-label="地图操作">
+    <button class="ctl" id="zoomIn" aria-label="放大">+</button>
+    <button class="ctl" id="zoomOut" aria-label="缩小">−</button>
+    <button class="ctl ctl-wide" id="zoomReset" aria-label="回到全图">全图</button>
+  </div>
+
+  <div class="legend">
+    <span class="lg"><i class="sw sw-food"></i>美食</span>
+    <span class="lg"><i class="sw sw-view"></i>美景</span>
+    <span class="lg"><i class="sw sw-both"></i>两者都有</span>
+  </div>
+
+  <p class="hint" id="hint">滚轮缩放 · 拖拽平移 · 双击放大 · 放大到 3 倍出现市界</p>
+
+  <aside class="panel" id="panel" aria-label="地点列表">
+    <div class="panel-head">
+      <div>
+        <h2>我的足迹</h2>
+        <p class="panel-sub" id="panelSub">0 个地点</p>
+      </div>
+      <button class="ghost icon" id="aboutBtn" aria-label="关于这个地图" title="关于">i</button>
+    </div>
+
+    <div class="search-row">
+      <input id="search" type="search" placeholder="搜地名、地区或关键词" aria-label="搜索地点" autocomplete="off" />
+    </div>
+
+    <div class="chips" id="chips" role="tablist" aria-label="筛选类型">
+      <button class="chip is-on" data-filter="all" role="tab" aria-selected="true">全部</button>
+      <button class="chip" data-filter="food" role="tab" aria-selected="false">美食</button>
+      <button class="chip" data-filter="view" role="tab" aria-selected="false">美景</button>
+    </div>
+
+    <div class="list" id="list"></div>
+
+    <div class="panel-foot">
+      <button class="primary" id="addBtn"><span class="plus">＋</span>打图钉</button>
+      <div class="foot-tools">
+        <button class="ghost small" id="exportBtn" title="导出为 data/places.js，用来发布给别人看">导出</button>
+        <button class="ghost small" id="importBtn" title="导入之前导出的 json">导入</button>
+        <button class="ghost small" id="resetBtn" title="清空本地修改，恢复成 data/places.js 里的内容">重置</button>
+      </div>
+      <input type="file" id="importFile" accept=".json,application/json" hidden />
+    </div>
+  </aside>
+
+  <div class="sheet-handle is-hidden" id="sheetHandle" aria-hidden="true"></div>
+  <button class="sheet-toggle" id="sheetToggle" aria-label="打开地点列表">
+    <span></span><span></span><span></span>
+  </button>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <div class="map-tip" id="mapTip" aria-hidden="true"></div>
+</div>
+
+<dialog id="detail" class="modal">
+  <button class="close" data-close aria-label="关闭">✕</button>
+  <div class="photo" id="dPhoto"></div>
+  <div class="modal-body">
+    <div class="badge" id="dBadge">美食</div>
+    <h3 id="dName">—</h3>
+    <p class="meta" id="dMeta"></p>
+    <p class="desc" id="dDesc"></p>
+    <div class="tags" id="dTags"></div>
+    <div class="modal-actions">
+      <button class="ghost" id="dEdit">编辑</button>
+      <button class="ghost danger" id="dDelete">删除</button>
+      <button class="primary" data-close>关闭</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="editor" class="modal">
+  <button class="close" data-close aria-label="关闭">✕</button>
+  <form id="editForm" class="modal-body" novalidate>
+    <h3 id="editTitle">打一个图钉</h3>
+    <p class="coords" id="editCoords">—</p>
+
+    <label class="field">
+      <span>地点名称 <em>必填</em></span>
+      <input id="fName" name="name" maxlength="40" placeholder="比如：西安 · 回民街" required />
+    </label>
+
+    <label class="field">
+      <span>地区</span>
+      <input id="fRegion" name="region" maxlength="30" placeholder="省 · 市，比如 陕西 · 西安" />
+    </label>
+
+    <div class="field">
+      <span>类型</span>
+      <div class="seg" id="fType">
+        <button type="button" data-type="food" class="is-on">美食</button>
+        <button type="button" data-type="view">美景</button>
+        <button type="button" data-type="both">两者都有</button>
+      </div>
+    </div>
+
+    <label class="field">
+      <span>推荐语</span>
+      <textarea id="fDesc" name="desc" rows="3" maxlength="300" placeholder="吃到什么、看到什么，值得记一笔的理由。"></textarea>
+    </label>
+
+    <label class="field">
+      <span>标签</span>
+      <input id="fTags" name="tags" maxlength="80" placeholder="用逗号分隔，比如 面食, 夜市, 老字号" />
+    </label>
+
+    <div class="field">
+      <span>照片</span>
+      <div class="photo-row">
+        <input id="fPhoto" name="photo" placeholder="photos/xxx.jpg 或图片网址" />
+        <button type="button" class="ghost small" id="uploadBtn">上传</button>
+        <input type="file" id="uploadFile" accept="image/*" hidden />
+      </div>
+      <p class="hint-sm" id="photoHint">上传只会存在你这台电脑的浏览器里；想让别人也看到，请把图片放进 photos/ 文件夹再填路径。</p>
+    </div>
+
+    <div class="modal-actions">
+      <button type="button" class="ghost" data-close>取消</button>
+      <button type="submit" class="primary">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="about" class="modal modal-text">
+  <button class="close" data-close aria-label="关闭">✕</button>
+  <div class="modal-body">
+    <h3>关于这张地图</h3>
+    <p>这是一个纯静态网站：一张中国地图、一叠图钉，每条记录可以放一段文字、几张标签和一张照片。没有后台，没有数据库，也不需要登录。</p>
+    <p><b>放大看细节。</b>滚轮或双指放大到一定程度，省界之内会出现地级市的边界，再放大还会显示市名。</p>
+    <p><b>数据存在哪？</b>你新加的地点存在本机浏览器的 localStorage 里，只有你自己看得到。想发布给别人看：点「导出」生成 <code>data/places.js</code>，覆盖同名文件后重新部署即可。</p>
+    <p><b>底图</b>采用公开的中国标准行政区划边界数据，含台湾省、香港和澳门特别行政区、南海诸岛及九段线。若用于出版、商业宣传等公开场景，请以自然资源部标准地图服务（bzdt.ch.mnr.gov.cn）的底图为准并标注审图号。</p>
+    <div class="modal-actions">
+      <button class="primary" data-close>知道了</button>
+    </div>
+  </div>
+</dialog>
+
+<script src="data/china.js"></script>
+<script src="data/places.js"></script>
+<script src="assets/app.js" type="module"></script>
+</body>
+</html>
