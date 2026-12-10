@@ -1,4 +1,4 @@
-﻿/* ===========================================================
+/* ===========================================================
    食与远方 · 中国漫游地图
    纯前端：无依赖、无构建、离线可用
    -----------------------------------------------------------
@@ -46,13 +46,12 @@ const state = {
   selectedId: null,
   editingId: null,
   draftPhoto: '',
-  view: { k: 1, tx: 0, ty: 0 },
-  fit: { W: 1000, H: 1000 },
-  mapCx: 500,
-  box: { x0: 0, y0: 0, x1: 1000, y1: 1000 },
-  viewScale: 1,
-  rect: { left: 0, top: 0, width: 1000, height: 1000 },
-  focus: { ox: 0, oy: 0 }
+  view: { k: 1, tx: 0, ty: 0 },   // k 为缩放倍数，tx/ty 为屏幕像素偏移
+  fit: { W: 1000, H: 1000 },       // 地图逻辑尺寸（视口单位）
+  base: 1,                         // k=1 时每单位对应的像素
+  ox: 0, oy: 0,                    // k=1 时的居中偏移
+  vp: { w: 0, h: 0 },              // 视口像素尺寸
+  rect: { left: 0, top: 0 }
 };
 
 /* ===========================================================
@@ -108,13 +107,19 @@ function scanBBox(features, filter, proj) {
   return { minx, miny, maxx, maxy };
 }
 
-function buildPathD(feature, proj, tol) {
+function buildPathD(feature, proj, tol, minLat) {
   const polys = feature.geometry.type === 'Polygon'
     ? [feature.geometry.coordinates]
     : feature.geometry.coordinates;
   let d = '';
   for (const poly of polys) {
     for (const ring of poly) {
+      // 主图不画北纬 minLat 以南的碎岛（交给插图），否则地图下方会漂着一堆小点
+      if (minLat != null) {
+        let maxLat = -90;
+        for (const c of ring) if (c[1] > maxLat) maxLat = c[1];
+        if (maxLat < minLat) continue;
+      }
       let px = NaN, py = NaN, started = false;
       for (const c of ring) {
         const [x, y] = proj(c[0], c[1]);
@@ -160,14 +165,8 @@ function buildMap(geo) {
   };
 
   const totalW = W + CFG.insetW + CFG.insetGap;
-  state.mapCx = W / 2;
   state.fit = { W: totalW, H };
-  state.box = { x0: 0, y0: 0, x1: totalW, y1: H };
-  svg.setAttribute('viewBox', `0 0 ${totalW} ${H}`);
-  svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
 
-  // 不再用 clip-path 裁主图：SVG 视口本来就会裁掉超出部分，
-  // 少一层蒙版能让缩放时的重绘快不少（北纬 16° 以南交给右下角插图）。
   const defs = svg.querySelector('defs');
 
   const gMain = document.createElementNS(NS, 'g');
@@ -175,7 +174,7 @@ function buildMap(geo) {
   const frag = document.createDocumentFragment();
   feats.forEach((f) => {
     if (!f.properties.name) return; // 九段线只画在插图里
-    const d = buildPathD(f, project, 0.25);
+    const d = buildPathD(f, project, 0.25, CFG.MAIN_MIN_LAT);
     if (!d) return;
     frag.appendChild(paintFeature(f, d, 'province'));
   });
@@ -330,6 +329,9 @@ function buildCityLayer() {
     for (const poly of c.r) {
       for (const ring of poly) {
         let px = NaN, py = NaN, started = false;
+        let maxLat = -90;
+        for (const p of ring) if (p[1] > maxLat) maxLat = p[1];
+        if (maxLat < CFG.MAIN_MIN_LAT) continue;
         for (const p of ring) {
           const [x, y] = project(p[0], p[1]);
           if (Math.abs(x - px) < 0.1 && Math.abs(y - py) < 0.1) continue;
@@ -378,60 +380,76 @@ function buildCityLayer() {
    =========================================================== */
 
 function measure() {
-  const stage = document.querySelector('.stage');
-  if (!stage) return;
-  const box = stage.getBoundingClientRect();
-  if (!box.width || !box.height) return;
+  const r = svg.getBoundingClientRect();
+  if (!r.width || !r.height) return;
 
-  const mobile = window.matchMedia('(max-width: 900px)').matches;
-  const availW = Math.max(320, box.width - (mobile ? 0 : CFG.panelW));
-  const availH = box.height;
-  const s = Math.min(availW / state.fit.W, availH / state.fit.H);
-  const w = Math.round(state.fit.W * s);
-  const h = Math.round(state.fit.H * s);
-  const left = Math.round((availW - w) / 2);
-  const top = Math.round((availH - h) / 2);
+  const prev = state.vp.w ? { ...state.vp, base: state.base, ox: state.ox, oy: state.oy } : null;
 
-  // 让 <svg> 的盒子正好等于 viewBox 的比例：不再有黑边，也就不需要裁切蒙版
-  if (svg._w !== w || svg._h !== h || svg._l !== left || svg._t !== top) {
-    svg._w = w; svg._h = h; svg._l = left; svg._t = top;
-    svg.style.width = w + 'px';
-    svg.style.height = h + 'px';
-    svg.style.left = left + 'px';
-    svg.style.top = top + 'px';
+  state.vp = { w: r.width, h: r.height };
+  state.rect = { left: r.left, top: r.top };
+  // viewBox 就是视口本身（1 单位 = 1 CSS 像素），放大时地图能铺满整屏，而不是在个小框里裁来裁去
+  svg.setAttribute('viewBox', `0 0 ${r.width} ${r.height}`);
+
+  state.base = Math.min(r.width / state.fit.W, r.height / state.fit.H);
+  state.ox = (r.width - state.fit.W * state.base) / 2;
+  state.oy = (r.height - state.fit.H * state.base) / 2;
+
+  if (prev) {
+    // 尺寸变化（转屏、地址栏收起）时，让视口中心对着的地图点保持不动
+    const s0 = prev.base * state.view.k;
+    const mx = (prev.w / 2 - prev.ox - state.view.tx) / s0;
+    const my = (prev.h / 2 - prev.oy - state.view.ty) / s0;
+    const s1 = state.base * state.view.k;
+    state.view.tx = r.width / 2 - state.ox - mx * s1;
+    state.view.ty = r.height / 2 - state.oy - my * s1;
   }
 
-  state.rect = { left: box.left + left, top: box.top + top, width: w, height: h };
-  state.viewScale = w / state.fit.W;
-  state.focus = { ox: 0, oy: 0 };
+  clampPan();
   applyPinScale();
+  applyInsetTransform();
+}
+
+/* 插图不跟着缩放，固定在主图右下角，所以只吃 base 这一层变换 */
+function applyInsetTransform() {
+  const layer = $('#insetLayer');
+  if (layer) {
+    layer.setAttribute('transform',
+      `translate(${state.ox.toFixed(2)} ${state.oy.toFixed(2)}) scale(${state.base.toFixed(5)})`);
+  }
 }
 
 function vbPoint(cx, cy) {
-  const r = state.rect, f = state.focus, s = state.viewScale;
-  return [(cx - r.left - f.ox) / s, (cy - r.top - f.oy) / s];
+  return [cx - state.rect.left, cy - state.rect.top];
 }
 
 function worldAt(cx, cy) {
   const [px, py] = vbPoint(cx, cy);
-  return [(px - state.view.tx) / state.view.k, (py - state.view.ty) / state.view.k];
+  const s = state.base * state.view.k;
+  return [(px - state.ox - state.view.tx) / s, (py - state.oy - state.view.ty) / s];
 }
 
 function clampPan() {
-  const { k } = state.view, b = state.box, W = state.fit.W, H = state.fit.H;
-  const loX = W * 0.18 - k * b.x1, hiX = W * 0.82 - k * b.x0;
-  const loY = H * 0.18 - k * b.y1, hiY = H * 0.82 - k * b.y0;
-  state.view.tx = loX > hiX ? (W - k * (b.x0 + b.x1)) / 2 : clamp(state.view.tx, loX, hiX);
-  state.view.ty = loY > hiY ? (H - k * (b.y0 + b.y1)) / 2 : clamp(state.view.ty, loY, hiY);
+  const s = state.base * state.view.k;
+  const mw = state.fit.W * s;
+  const mh = state.fit.H * s;
+  const { w, h } = state.vp;
+
+  if (mw <= w) state.view.tx = 0;
+  else state.view.tx = clamp(state.view.tx, w * 0.12 - state.ox - mw, w * 0.88 - state.ox);
+
+  if (mh <= h) state.view.ty = 0;
+  else state.view.ty = clamp(state.view.ty, h * 0.12 - state.oy - mh, h * 0.88 - state.oy);
 }
 
 function applyView() {
   if (viewRaf) { cancelAnimationFrame(viewRaf); viewRaf = 0; }
   const { k, tx, ty } = state.view;
-  world.setAttribute('transform', `translate(${tx.toFixed(2)} ${ty.toFixed(2)}) scale(${k.toFixed(4)})`);
+  const s = state.base * k;
+  world.setAttribute('transform',
+    `translate(${(state.ox + tx).toFixed(2)} ${(state.oy + ty).toFixed(2)}) scale(${s.toFixed(5)})`);
 
   // 只是平移的话，图钉/地名不用重新算缩放，省掉几百次属性写入
-  if (state.pinK !== k || state.pinVS !== state.viewScale) applyPinScale();
+  if (state.pinK !== k || state.pinBase !== state.base) applyPinScale();
 
   svg.classList.toggle('show-labels', k < CFG.labelZoom);
   svg.classList.toggle('show-pin-labels', k >= CFG.pinLabelZoom);
@@ -463,9 +481,9 @@ function markBusy(ms = 200) {
 
 function applyPinScale() {
   state.pinK = state.view.k;
-  state.pinVS = state.viewScale;
-  const u = 1 / (state.view.k * (state.viewScale || 1));
-  const ui = 1 / (state.viewScale || 1);
+  state.pinBase = state.base;
+  const u = 1 / (state.base * state.view.k);
+  const ui = 1 / state.base;
   const showCityLabels = state.view.k >= CFG.cityLabelZoom;
   for (const g of pinEls) {
     g.setAttribute('transform', `translate(${g._x} ${g._y}) scale(${(g._inset ? ui : u).toFixed(4)})`);
@@ -481,17 +499,19 @@ function applyPinScale() {
 
 function zoomAt(px, py, k2) {
   const k = clamp(k2, CFG.kMin, CFG.kMax);
-  const wx = (px - state.view.tx) / state.view.k;
-  const wy = (py - state.view.ty) / state.view.k;
+  const s0 = state.base * state.view.k;
+  const mx = (px - state.ox - state.view.tx) / s0;
+  const my = (py - state.oy - state.view.ty) / s0;
   state.view.k = k;
-  state.view.tx = px - wx * k;
-  state.view.ty = py - wy * k;
+  const s1 = state.base * k;
+  state.view.tx = px - state.ox - mx * s1;
+  state.view.ty = py - state.oy - my * s1;
   clampPan();
   scheduleView();
 }
 
 function zoomCenter(factor) {
-  zoomAt(state.mapCx, state.fit.H / 2, state.view.k * factor);
+  zoomAt(state.vp.w / 2, state.vp.h / 2, state.view.k * factor);
 }
 
 let flyToken = 0;
@@ -499,8 +519,9 @@ function flyTo(wx, wy, k2, dur = 620) {
   const token = ++flyToken;
   const k1 = state.view.k;
   const k = clamp(k2, CFG.kMin, CFG.kMax);
-  const tx1 = state.mapCx - wx * k;
-  const ty1 = state.fit.H / 2 - wy * k;
+  const s1 = state.base * k;
+  const tx1 = state.vp.w / 2 - state.ox - wx * s1;
+  const ty1 = state.vp.h / 2 - state.oy - wy * s1;
   const tx0 = state.view.tx, ty0 = state.view.ty;
   const t0 = performance.now();
   const step = (now) => {
@@ -582,9 +603,8 @@ svg.addEventListener('pointermove', (e) => {
   }
   if (!gesture.moved) return;
 
-  const s = state.viewScale || 1;
-  state.view.tx = gesture.tx0 + dx / s;
-  state.view.ty = gesture.ty0 + dy / s;
+  state.view.tx = gesture.tx0 + dx;
+  state.view.ty = gesture.ty0 + dy;
   clampPan();
   markBusy();
   scheduleView();

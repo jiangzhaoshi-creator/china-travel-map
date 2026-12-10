@@ -75,10 +75,7 @@ button { cursor: pointer; }
 
 #map {
   position: absolute;
-  left: 0;
-  top: 0;
-  width: 100%;
-  height: 100%;
+  inset: 0 404px 0 0;
   display: block;
   touch-action: none;
   cursor: grab;
@@ -785,6 +782,7 @@ button { cursor: pointer; }
 .sheet-handle, .sheet-toggle { display: none; }
 
 @media (max-width: 900px) {
+  #map { inset: 0; }
   .hint { right: 0; }
   .stage::before {
     width: 100%;
