@@ -10,7 +10,7 @@ const NS = 'http://www.w3.org/2000/svg';
 
 const CFG = {
   geoUrl: 'data/china.json',
-  citiesUrl: 'data/cities.js?v=4',
+  citiesUrl: 'data/cities.js?v=5',
   storeKey: 'china-travel-map.v1',
   W: 1000,            // 主图 viewBox 宽度基准
   pad: 26,            // 主图留白
@@ -447,12 +447,20 @@ function clampPan() {
   const mw = state.fit.W * s;
   const mh = state.fit.H * s;
   const { w, h } = state.vp;
+  const atFit = state.view.k <= 1.001;
 
-  if (mw <= w) state.view.tx = 0;
-  else state.view.tx = clamp(state.view.tx, w * 0.12 - state.ox - mw, w * 0.88 - state.ox);
+  // 图比屏幕小时：整图状态锁死在中间；放大后允许在空白范围内微调，捏合时手指下的点才不会跳
+  if (mw <= w) {
+    state.view.tx = atFit ? 0 : clamp(state.view.tx, -(w - mw) / 2, (w - mw) / 2);
+  } else {
+    state.view.tx = clamp(state.view.tx, w * 0.12 - state.ox - mw, w * 0.88 - state.ox);
+  }
 
-  if (mh <= h) state.view.ty = 0;
-  else state.view.ty = clamp(state.view.ty, h * 0.12 - state.oy - mh, h * 0.88 - state.oy);
+  if (mh <= h) {
+    state.view.ty = atFit ? 0 : clamp(state.view.ty, -(h - mh) / 2, (h - mh) / 2);
+  } else {
+    state.view.ty = clamp(state.view.ty, h * 0.12 - state.oy - mh, h * 0.88 - state.oy);
+  }
 }
 
 function applyView() {
@@ -597,9 +605,11 @@ svg.addEventListener('pointermove', (e) => {
     const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
     const k = clamp(gesture.k0 * (dist / gesture.dist0), CFG.kMin, CFG.kMax);
     const [px, py] = vbPoint(cx, cy);
+    // 捏合时，手指中点下的地图点必须钉住不动（和 zoomAt 用同一套坐标）
+    const s1 = state.base * k;
     state.view.k = k;
-    state.view.tx = px - gesture.anchor[0] * k;
-    state.view.ty = py - gesture.anchor[1] * k;
+    state.view.tx = px - state.ox - gesture.anchor[0] * s1;
+    state.view.ty = py - state.oy - gesture.anchor[1] * s1;
     clampPan();
     markBusy();
     scheduleView();
@@ -1248,5 +1258,6 @@ async function boot() {
 }
 
 boot();
+
 
 
